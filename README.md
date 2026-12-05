@@ -153,6 +153,10 @@ editing for your IDE or custom editor
 * [Folio](https://github.com/Sall25/folio) - Open-source workspace for pages,
   databases and team chat, on the web and desktop. Pages are co-edited in real
   time with Tiptap over Yjs, synced through Hocuspocus.
+* [Slatebox](https://slatebox.com/) - Open-source team canvas for diagrams,
+  mind maps, boards and presentations. Slates are co-edited in real time over
+  Yjs, synced through a y-websocket relay.
+  *[(source)](https://github.com/Slatebox/slatebox)*
 
 ## Table of Contents
 
