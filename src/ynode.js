@@ -2799,13 +2799,13 @@ export const readContentString = decoder => new ContentString(decoder.readString
  */
 export const readContentJSON = decoder => {
   const len = decoder.readLen()
-  const cs = []
+  const cs = new Array(len)
   for (let i = 0; i < len; i++) {
     const c = decoder.readString()
     if (c === 'undefined') {
-      cs.push(undefined)
+      cs[i] = undefined
     } else {
-      cs.push(JSON.parse(c))
+      cs[i] = JSON.parse(c)
     }
   }
   return new ContentJSON(cs)
@@ -2839,9 +2839,9 @@ export const readContentDoc = decoder => new ContentDoc(decoder.readString(), de
  */
 export const readContentAny = decoder => {
   const len = decoder.readLen()
-  const cs = []
+  const cs = new Array(len)
   for (let i = 0; i < len; i++) {
-    cs.push(decoder.readAny())
+    cs[i] = decoder.readAny()
   }
   return new ContentAny(cs)
 }
