@@ -843,3 +843,55 @@ export const testUndoSetAttributeAndDeleteSyncsAttributes = _tc => {
   t.compare(remoteRoot.toDelta()[0].insert.getAttributes(), expectedAttrs)
   t.compare(remoteRoot.toDelta()[0].insert.toString(), expectedText)
 }
+
+/**
+ * Reproduces #858: restoring an item whose parent's redone copy was garbage-collected.
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testUndoWhenRedoneParentWasGarbageCollected = _tc => {
+  /**
+   * @param {Y.Doc} from
+   * @param {Y.Doc} to
+   */
+  const sync = (from, to) => {
+    Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)), 'remote')
+  }
+  const a = new Y.Doc()
+  const b = new Y.Doc()
+  const rootA = a.getMap('root')
+  a.transact(() => {
+    const p1 = new Y.Map()
+    rootA.set('p1', p1)
+    const r1 = new Y.Map()
+    p1.set('r1', r1)
+    r1.set('label', 'x')
+  })
+  sync(a, b)
+  const um = new Y.UndoManager(rootA, { captureTimeout: 0, trackedOrigins: new Set(['local']) })
+  /**
+   * @param {function():void} f
+   */
+  const local = f => {
+    a.transact(f, 'local')
+    um.stopCapturing()
+  }
+  const p1 = () => /** @type {Y.Map<Y.Map<string>>} */ (rootA.get('p1'))
+  local(() => p1().get('r1')?.set('label', 'y'))
+  // undoing the delete creates copies of p1 and r1
+  local(() => rootA.delete('p1'))
+  um.undo()
+  local(() => p1().get('r1')?.set('label', 'z'))
+  um.undo()
+  // a new tracked edit clears the redo stack, so the copies are no longer kept
+  local(() => rootA.set('other', 1))
+  sync(a, b)
+  // the remote deletion of p1's copy garbage-collects the copy of r1
+  b.getMap('root').delete('p1')
+  sync(b, a)
+  um.undo()
+  um.undo()
+  t.compare(rootA.toJSON(), {})
+  sync(a, b)
+  t.compare(b.getMap('root').toJSON(), rootA.toJSON())
+}

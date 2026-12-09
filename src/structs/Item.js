@@ -164,7 +164,12 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
       return null
     }
     while (parentItem.redone !== null) {
-      parentItem = getItemCleanStart(transaction, parentItem.redone)
+      const redoneParent = getItemCleanStart(transaction, parentItem.redone)
+      // the parent's copy was garbage-collected, so there is nothing to restore the item into
+      if (!(redoneParent instanceof Item)) {
+        return null
+      }
+      parentItem = redoneParent
     }
   }
   const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type
