@@ -153,6 +153,8 @@ editing for your IDE or custom editor
 * [Folio](https://github.com/Sall25/folio) - Open-source workspace for pages,
   databases and team chat, on the web and desktop. Pages are co-edited in real
   time with Tiptap over Yjs, synced through Hocuspocus.
+* [Relay](https://relay.md/) - Real-time collaboration on Obsidian notes with
+  Yjs. Notes stay as Markdown files on disk.
 
 ## Table of Contents
 
