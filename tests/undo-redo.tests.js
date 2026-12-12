@@ -823,3 +823,69 @@ export const testUndoDoingStackItem = async (_tc) => {
   t.compare(metaRedo, '42', 'currStackItem is accessible while redoing')
   t.compare(undoManager.currStackItem, null, 'currStackItem is null after observe/transaction')
 }
+
+/**
+ * Undo a deletion whose content an earlier undo had already restored. `redoItem` traces the left
+ * and the right neighbour independently through `redone` copies, and could give the restored item
+ * a right origin that lies left of its left origin. Each peer then integrated it differently, and
+ * the documents diverged (same state vector, same delete set, other order).
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testUndoCrossedOrigins = _tc => {
+  const { local, remote } = undoAfterRestore('abcd', (arr, um) => {
+    first(arr).delete(2, 2) // delete "cd"
+    um.undo() // "cd" is restored as a new item
+    first(arr).insert(3, 'X') // "abcXd"
+    arr.delete(0, 1) // delete the whole text
+    um.undo() // restore it
+  })
+  t.compare(local, ['abcXd'])
+  t.compare(remote, local)
+}
+
+/**
+ * The left neighbour of a restored item must be traced from its last character: once the restored
+ * copy is split, the end of its first piece is another character.
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testUndoLeftOfSplitCopy = _tc => {
+  const { local, remote } = undoAfterRestore('abcde', (arr, um) => {
+    first(arr).delete(2, 3) // delete "cde"
+    um.undo() // "cde" is restored as one new item
+    first(arr).delete(3, 1) // delete its "d": the copy is split
+    first(arr).insert(4, 'XY') // "abceXY"
+    arr.delete(0, 1) // delete the whole text
+    um.undo() // restore it
+  })
+  t.compare(local, ['abceXY'])
+  t.compare(remote, local)
+}
+
+/**
+ * @param {Y.Node} arr
+ */
+const first = arr => /** @type {Y.Node} */ (arr.get(0))
+
+/**
+ * @param {string} init
+ * @param {(arr: Y.Node, um: Y.UndoManager) => void} steps
+ */
+const undoAfterRestore = (init, steps) => {
+  const remoteDoc = new Y.Doc()
+  const localDoc = new Y.Doc()
+  const sync = () => {
+    Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(remoteDoc, Y.encodeStateVector(localDoc)))
+    Y.applyUpdate(remoteDoc, Y.encodeStateAsUpdate(localDoc, Y.encodeStateVector(remoteDoc)))
+  }
+  const node = new Y.Node()
+  remoteDoc.get('a').insert(0, [node])
+  node.insert(0, init)
+  sync()
+  const arr = localDoc.get('a')
+  steps(arr, new Y.UndoManager(arr, { captureTimeout: 0 }))
+  sync()
+  const read = (/** @type {Y.Doc} */ doc) => doc.get('a').toArray().map(n => n.toString())
+  return { local: read(localDoc), remote: read(remoteDoc) }
+}
