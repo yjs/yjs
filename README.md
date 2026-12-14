@@ -155,6 +155,9 @@ editing for your IDE or custom editor
   time with Tiptap over Yjs, synced through Hocuspocus.
 * [Relay](https://relay.md/) - Real-time collaboration on Obsidian notes with
   Yjs. Notes stay as Markdown files on disk.
+* [Blok](https://blokeditor.com/) - Block-based rich text editor in the style of
+  Notion. Collaboration is built in on Yjs, synced through Blok's own server.
+  *[(source)](https://github.com/JackUait/blok)*
 
 ## Table of Contents
 
