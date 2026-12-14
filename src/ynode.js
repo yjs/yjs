@@ -1483,7 +1483,6 @@ export class YNode extends ObservableV2 {
               for (let ir = 0; ir < rslice.length; ir++) {
                 const idrange = rslice[ir]
                 if (idrange.exists) {
-                  // a list position per element: a multi-value ContentAny item spans `len` of them
                   d.delete(idrange.len)
                 }
               }
@@ -1526,7 +1525,6 @@ export class YNode extends ObservableV2 {
                 } else {
                   d.useFormats(changedFormats)
                   usingChangedFormats = true
-                  // a list position per element (see the delete branch)
                   d.retain(idrange.len)
                 }
               } else if (retainInserts) {
