@@ -5,6 +5,7 @@ import { readClientsStructRefs, readDeleteSet, UpdateDecoderV2, UpdateEncoderV2,
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import * as object from 'lib0/object'
+import * as time from 'lib0/time'
 
 /**
  * @typedef {Object} Enc
@@ -354,4 +355,63 @@ export const testObfuscateUpdates = _tc => {
   t.assert(osubtype.getAttribute('attr') === undefined)
   // test subdoc
   t.assert(osubdoc.guid !== subdoc.guid)
+}
+
+/**
+ * Client A inserts `n` elements in one go (one item), client B replaces each of them, from the last one up, and B's
+ * update is applied to a document that has A's.
+ *
+ * @param {number} n
+ * @param {boolean} withDependencyMissing apply B's update before B's first edit, so it waits for it (pending)
+ * @return {number} the time applying B's update(s) takes, in milliseconds
+ */
+const replaceEachElementOfOneItem = (n, withDependencyMissing) => {
+  const docA = new Y.Doc()
+  docA.getArray('a').push(Array.from({ length: n }, () => null))
+  const updateA = Y.encodeStateAsUpdate(docA)
+  const docB = new Y.Doc()
+  Y.applyUpdate(docB, updateA)
+  const beforeFirst = Y.encodeStateVector(docB)
+  docB.getArray('a').insert(0, ['first'])
+  const first = Y.encodeStateAsUpdate(docB, beforeFirst)
+  const beforeReplace = Y.encodeStateVector(docB)
+  docB.transact(() => {
+    const yarray = docB.getArray('a')
+    for (let i = n; i > 1; i--) {
+      yarray.insert(i, ['x'])
+      yarray.delete(i + 1, 1)
+    }
+  })
+  const replace = Y.encodeStateAsUpdate(docB, beforeReplace)
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, updateA)
+  const start = time.getUnixTime()
+  if (withDependencyMissing) {
+    Y.applyUpdate(doc, replace)
+    t.assert(doc.store.pendingStructs !== null)
+    Y.applyUpdate(doc, first)
+  } else {
+    Y.applyUpdate(doc, first)
+    Y.applyUpdate(doc, replace)
+  }
+  const elapsed = time.getUnixTime() - start
+  t.compare(doc.getArray('a').toJSON(), docB.getArray('a').toJSON())
+  t.compare(Y.encodeStateAsUpdate(doc), Y.encodeStateAsUpdate(docB))
+  return elapsed
+}
+
+/**
+ * An update that refers to many positions inside one item splits it many times. Each split used to be a splice into
+ * the client's array of structs, and a copy of the item's content: quadratic, minutes for a million elements.
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testSplitOneItemManyTimesInLinearTime = _tc => {
+  for (const withDependencyMissing of [false, true]) {
+    const small = replaceEachElementOfOneItem(10000, withDependencyMissing)
+    const large = replaceEachElementOfOneItem(40000, withDependencyMissing)
+    // 4 times the elements: about 4 times the time if linear, 16 times if quadratic.
+    t.info(`dependency missing: ${withDependencyMissing}; 10,000 elements: ${small.toFixed(0)}ms, 40,000: ${large.toFixed(0)}ms`)
+    t.assert(large < 8 * small + 100)
+  }
 }
