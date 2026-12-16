@@ -10,6 +10,7 @@ import { applyUpdate, encodeStateAsUpdate } from './encoding.js'
 import { UpdateEncoderV1 } from './UpdateEncoder.js'
 import { transact } from './Transaction.js'
 import { UndoManager, StackItem } from './UndoManager.js'
+import { equalFormats } from '../ynode.js'
 
 import { $renderer, AttributedContent } from './renderer-helpers.js'
 
@@ -260,6 +261,24 @@ const collectSubtree = (type, inserts, deletes) => {
 }
 
 /**
+ * Base-document format value for `key` at the left end of the collected range: the value of the
+ * closest base-document marker for `key` to the left of `item`, or `null`.
+ *
+ * @param {DiffRenderer} renderer
+ * @param {Item?} item
+ * @param {string} key
+ */
+const getBaseFormatValue = (renderer, item, key) => {
+  for (; item != null; item = item.left) {
+    if (item.content instanceof ContentFormat && item.content.key === key &&
+      renderer.inserts.slice(item.id.client, item.id.clock, item.length).some(s => s.attrs == null)) {
+      return item.content.value
+    }
+  }
+  return null
+}
+
+/**
  * @param {Transaction?} tr - only specify this if you want to fill the content of deleted content
  * @param {DiffRenderer} renderer
  * @param {ID} start
@@ -272,7 +291,18 @@ const collectSuggestedChanges = (tr, renderer, start, end, collectAll) => {
   const deletes = createIdSet()
   const store = renderer._nextDoc.store
   /**
-   * make sure to collect suggestions until all formats are closed
+   * Base-document format value per key at the current walk position.
+   * @type {Map<string, any>}
+   */
+  const baseFormats = new Map()
+  /**
+   * Format value per key after applying the collected markers so far.
+   * @type {Map<string, any>}
+   */
+  const collectedFormats = new Map()
+  /**
+   * Make sure to collect suggestions until all formats are closed: keys whose collected markers
+   * leave the format at a different value than the base document has at the walk position.
    * @type {Set<string>}
    */
   const openedCollectedFormats = new Set()
@@ -285,33 +315,50 @@ const collectSuggestedChanges = (tr, renderer, start, end, collectAll) => {
   // walk to the left and find first un-attributed change that is rendered
   while (item.left != null) {
     item = item.left
-    if (item.content instanceof ContentFormat && item.content.value == null) {
+    if (item.content instanceof ContentFormat || item.deleted) {
+      // format markers are context or part of the suggestion - their attribution is resolved by
+      // the forward walk; deleted items are collected by the forward walk as well
+      continue
+    }
+    const slice = renderer.inserts.slice(item.id.client, item.id.clock, item.length)
+    if (slice.some(s => s.attrs === null)) {
+      for (let i = slice.length - 1; i >= 0; i--) {
+        const s = slice[i]
+        if (s.attrs == null) break
+        inserts.add(item.id.client, s.clock, s.len)
+        if (collectAll && item.content instanceof ContentType) {
+          collectSubtree(item.content.type, inserts, deletes)
+        }
+      }
       item = item.right
       break
     }
-    if (!item.deleted) {
-      const slice = renderer.inserts.slice(item.id.client, item.id.clock, item.length)
-      if (slice.some(s => s.attrs === null)) {
-        for (let i = slice.length - 1; i >= 0; i--) {
-          const s = slice[i]
-          if (s.attrs == null) break
-          inserts.add(item.id.client, s.clock, s.len)
-          if (collectAll && item.content instanceof ContentType) {
-            collectSubtree(item.content.type, inserts, deletes)
-          }
-        }
-        item = item.right
-        break
-      }
-    }
   }
+  const walkStartLeft = item == null ? null : item.left
   let foundEndItem = false
   // eslint-disable-next-line
   itemLoop: while (item != null) {
     const itemClient = item.id.client
     const slice = (item.deleted ? renderer.deletes : renderer.inserts).slice(itemClient, item.id.clock, item.length)
     foundEndItem ||= item === endItem
+    const collected = slice.some(s => s.attrs != null)
     if (item.deleted) {
+      if (item.content instanceof ContentFormat && collected) {
+        const { key, value } = item.content
+        if (!baseFormats.has(key)) {
+          const baseValue = getBaseFormatValue(renderer, walkStartLeft, key)
+          baseFormats.set(key, baseValue)
+          collectedFormats.set(key, baseValue)
+        }
+        // the marker is deleted in the suggestion document, so the base document still has its
+        // value while the collected format keeps the previous value
+        baseFormats.set(key, value)
+        if (equalFormats(collectedFormats.get(key) ?? null, baseFormats.get(key) ?? null)) {
+          openedCollectedFormats.delete(key)
+        } else {
+          openedCollectedFormats.add(key)
+        }
+      }
       // item probably gc'd content. Need to split item and fill with content again
       for (let i = slice.length - 1; i >= 0; i--) {
         const s = slice[i]
@@ -333,7 +380,20 @@ const collectSuggestedChanges = (tr, renderer, start, end, collectAll) => {
     } else {
       if (item.content instanceof ContentFormat) {
         const { key, value } = item.content
-        if (value == null) {
+        if (!baseFormats.has(key)) {
+          const baseValue = collected ? getBaseFormatValue(renderer, walkStartLeft, key) : value
+          baseFormats.set(key, baseValue)
+          collectedFormats.set(key, baseValue)
+        }
+        if (collected) {
+          collectedFormats.set(key, value)
+        } else {
+          // a base-document marker matches the base document and applies in the suggestion document
+          // as well, so it sets both values
+          baseFormats.set(key, value)
+          collectedFormats.set(key, value)
+        }
+        if (equalFormats(collectedFormats.get(key) ?? null, baseFormats.get(key) ?? null)) {
           openedCollectedFormats.delete(key)
         } else {
           openedCollectedFormats.add(key)

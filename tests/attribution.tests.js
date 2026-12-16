@@ -2543,6 +2543,96 @@ export const testRdtFingerprintMemoOverlayCacheDrift = () => {
 }
 
 /**
+ * Regression pin for #841 — a partial `acceptChanges` over suggested format markers used to ship
+ * only part of the change.
+ *
+ * `collectSuggestedChanges` walks left to find the start of the accepted run. It used to stop at
+ * the first `value == null` marker and at any item the suggestion did not insert — base format
+ * markers included — so suggested markers further left were never shipped. The forward walk also
+ * treated every `null` marker as a close and ignored base format markers that the suggestion
+ * deleted, so an un-format lost its restoring marker.
+ *
+ * Issue repro: the base line ends in a formatted `\n` ("Hello\n" with `block-id`); on Enter the
+ * editor copies the line format onto the new `\n`, then "second" is typed after it, so "second"'s
+ * origin is the suggested `block-id: null` marker. Accepting the new paragraph used to ship only
+ * the line break: the base doc read "Hello\n\n" with "second" stuck in `pendingStructs`. Same
+ * class: plain text typed inside base bold lost its un-format markers, a header suggested on a
+ * `\n` the base document already formats never reached the base doc, and un-bolding the start of
+ * a bold word un-bolded the rest of the word.
+ */
+export const testRdtPartialAcceptShipsSuggestedFormatMarkers = () => {
+  /**
+   * @param {string} label
+   * @param {(bt: any) => void} setupBase
+   * @param {(st: any) => void} suggest
+   * @param {(idAtIndex: (index: number) => Y.ID) => [Y.ID, Y.ID]} select the accepted range [start, end]
+   * @param {any} expected the base delta the accept must produce
+   */
+  const check = (label, setupBase, suggest, select, expected) => {
+    const base = new Y.Doc({ gc: false })
+    base.clientID = 0
+    const sugg = new Y.Doc({ isSuggestionDoc: true, gc: false })
+    sugg.clientID = 1
+    const renderer = Y.createDiffRenderer(base, sugg, { attributions: Y.createContentMap() })
+    renderer.suggestionMode = true
+    const bt = base.get('t')
+    const st = sugg.get('t')
+    setupBase(bt)
+    st.useRenderer(renderer)
+    t.assert(st.delta != null) // materialize the maintained cache
+    suggest(st)
+    t.assert(JSON.stringify(st.toDelta({ deep: true }).toJSON()).includes('"attribution"'), `${label}: suggested before the accept`)
+    const idAtIndex = (/** @type {number} */ index) => /** @type {Y.ID} */ (Y.createRelativePositionFromTypeIndex(st, index, 0, renderer).item)
+    const [start, end] = select(idAtIndex)
+    renderer.acceptChanges(start, end)
+    t.assert(base.store.pendingStructs == null, `${label}: no struct is left pending on the base doc`)
+    t.assert(bt.toDelta().equals(expected), `${label}: the accepted change reaches the base doc whole (${JSON.stringify(bt.toDelta().toJSON())})`)
+    const fresh = st.toDelta({ deep: true })
+    t.assert(!JSON.stringify(fresh.toJSON()).includes('"attribution"'), `${label}: nothing is left presented as a suggestion`)
+    t.assert(st.delta.equals(fresh), `${label}: maintained .delta equals a fresh deep render after the accept`)
+    t.assert(st.delta.equals(expected), `${label}: the suggestion doc renders as the base doc (${JSON.stringify(st.delta.toJSON())})`)
+  }
+  check(
+    'new paragraph between suggested block-id markers',
+    bt => bt.applyDelta(delta.create().insert('Hello').insert('\n', { 'block-id': 'b1' }).done()),
+    st => {
+      st.applyDelta(delta.create().retain(6).insert('\n', { 'block-id': 'b1' }).done())
+      st.applyDelta(delta.create().retain(6).insert('second').done())
+    },
+    idAtIndex => [idAtIndex(6), idAtIndex(12)],
+    delta.create().insert('Hello').insert('\n', { 'block-id': 'b1' }).insert('second').insert('\n', { 'block-id': 'b1' }).done()
+  )
+  check(
+    'plain text typed inside base bold',
+    bt => bt.applyDelta(delta.create().insert('ab', { bold: true }).done()),
+    st => st.applyDelta(delta.create().retain(1).insert('X').done()),
+    idAtIndex => [idAtIndex(1), idAtIndex(2)],
+    delta.create().insert('a', { bold: true }).insert('X').insert('b', { bold: true }).done()
+  )
+  check(
+    'header suggested on a line break the base document already formats',
+    bt => bt.applyDelta(delta.create().insert('Hello').insert('\n', { 'block-id': 'b1' }).done()),
+    st => st.applyDelta(delta.create().retain(5).retain(1, { header: 1 }).done()),
+    idAtIndex => [idAtIndex(5), idAtIndex(5)],
+    delta.create().insert('Hello').insert('\n', { header: 1, 'block-id': 'b1' }).done()
+  )
+  check(
+    'un-bolding the start of a bold word',
+    bt => bt.applyDelta(delta.create().insert('abc', { bold: true }).done()),
+    st => st.applyDelta(delta.create().retain(1, { bold: null }).done()),
+    idAtIndex => [idAtIndex(0), idAtIndex(0)],
+    delta.create().insert('a').insert('bc', { bold: true }).done()
+  )
+  check(
+    'un-bolding a letter inside a bold word',
+    bt => bt.applyDelta(delta.create().insert('abc', { bold: true }).done()),
+    st => st.applyDelta(delta.create().retain(1).retain(1, { bold: null }).done()),
+    idAtIndex => [idAtIndex(1), idAtIndex(2)],
+    delta.create().insert('a', { bold: true }).insert('b').insert('c', { bold: true }).done()
+  )
+}
+
+/**
  *
  *
  * @param {t.TestCase} _tc
