@@ -77,12 +77,14 @@ export const keepItem = (item, keep) => {
  * @param {Transaction} transaction
  * @param {Item} leftItem
  * @param {number} diff
+ * @param {AbstractContent} [rightContent] The content of the right part, when the caller has it already (and cuts
+ *   leftItem's content itself). By default, leftItem's content is spliced.
  * @return {Item}
  *
  * @function
  * @private
  */
-export const splitItem = (transaction, leftItem, diff) => {
+export const splitItem = (transaction, leftItem, diff, rightContent = leftItem.content.splice(diff)) => {
   // create rightItem
   const { client, clock } = leftItem.id
   const rightItem = new Item(
@@ -93,7 +95,7 @@ export const splitItem = (transaction, leftItem, diff) => {
     leftItem.rightOrigin,
     leftItem.parent,
     leftItem.parentSub,
-    leftItem.content.splice(diff)
+    rightContent
   )
   if (leftItem.deleted) {
     rightItem.markDeleted()

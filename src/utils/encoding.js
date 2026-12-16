@@ -36,6 +36,10 @@ import {
   Skip,
   diffUpdateV2,
   convertUpdateFormatV2ToV1,
+  splitItem,
+  ContentAny,
+  ContentJSON,
+  ID,
   DSDecoderV2, Doc, Transaction, GC, Item, StructStore // eslint-disable-line
 } from '../internals.js'
 
@@ -198,6 +202,149 @@ export const readClientsStructRefs = (decoder, doc) => {
 }
 
 /**
+ * Split the structs in the store at every position that the incoming items refer to (origin: a struct must end
+ * there; rightOrigin: a struct must start there), all at once, before integrating them.
+ *
+ * `Item.getMissing` would otherwise split them one at a time, and each split is a splice into the client's array of
+ * structs. When one update refers to many positions inside the same long struct (e.g. replacing each element of a
+ * long array that was inserted in one go), that is quadratic: a million splices into an array of a million structs.
+ * Here each struct is cut from its end back (so the content is only sliced, never copied whole again), and each
+ * client's array is rebuilt once.
+ *
+ * Only items that this update can integrate are considered: an item stops at a gap in its client's clocks or at a
+ * dependency that neither the store nor the integrable part of the update holds, and so does every later item of its
+ * client. Such items end up pending, and `getMissing` doesn't split for them either: cutting for them would leave
+ * pieces that the transaction merges back one at a time when it ends, which is quadratic for a long item.
+ *
+ * @param {Transaction} transaction
+ * @param {StructStore} store
+ * @param {Map<number, { i: number, refs: Array<GC | Item> }>} clientsStructRefs
+ */
+const splitStructsAtReferencedPositions = (transaction, store, clientsStructRefs) => {
+  /**
+   * For each client in the update, the clock up to which its structs can be integrated: its state, extended through
+   * its refs while they follow on without a gap and their dependencies are reachable. It starts optimistic and only
+   * shrinks; a few rounds settle it (stopping early only cuts more than needed, which costs time, not correctness).
+   * @type {Map<number, number>}
+   */
+  const reach = new Map()
+  clientsStructRefs.forEach(({ refs }, client) => {
+    const last = refs[refs.length - 1]
+    reach.set(client, refs.length > 0 && refs[0].id.clock <= getState(store, client) ? last.id.clock + last.length : getState(store, client))
+  })
+  /**
+   * @param {ID|null} id
+   */
+  const isReachable = id => id === null || id.clock < (reach.has(id.client) ? /** @type {number} */ (reach.get(id.client)) : getState(store, id.client))
+  for (let round = 0, changed = true; changed && round < 8; round++) {
+    changed = false
+    clientsStructRefs.forEach(({ refs }, client) => {
+      let end = getState(store, client)
+      for (let i = 0; i < refs.length; i++) {
+        const ref = refs[i]
+        if (ref.id.clock > end || ref.constructor === Skip) break
+        if (ref.constructor === Item && !(isReachable(ref.origin) && isReachable(ref.rightOrigin) && (!(ref.parent instanceof ID) || isReachable(ref.parent)))) break
+        end = math.max(end, ref.id.clock + ref.length)
+      }
+      if (end < /** @type {number} */ (reach.get(client))) {
+        reach.set(client, end)
+        changed = true
+      }
+    })
+  }
+  /**
+   * The clocks at which a struct must start, by client
+   * @type {Map<number, Array<number>>}
+   */
+  const cuts = new Map()
+  /**
+   * @param {number} client
+   * @param {number} clock
+   */
+  const addCut = (client, clock) => {
+    if (clock > 0 && store.clients.has(client)) {
+      map.setIfUndefined(cuts, client, () => /** @type {Array<number>} */ ([])).push(clock)
+    }
+  }
+  clientsStructRefs.forEach(({ refs }, client) => {
+    const end = /** @type {number} */ (reach.get(client))
+    for (let i = 0; i < refs.length && refs[i].id.clock < end; i++) {
+      const ref = refs[i]
+      if (ref.constructor === Item) {
+        if (ref.origin) addCut(ref.origin.client, ref.origin.clock + 1)
+        if (ref.rightOrigin) addCut(ref.rightOrigin.client, ref.rightOrigin.clock)
+      }
+    }
+  })
+  cuts.forEach((clocks, client) => {
+    const structs = /** @type {Array<GC|Item>} */ (store.clients.get(client))
+    const state = getState(store, client)
+    clocks.sort((a, b) => a - b)
+    /**
+     * @type {Array<GC|Item>|null}
+     */
+    let result = null
+    let c = 0 // next cut to look at
+    let copied = 0 // structs[0..copied) are in result
+    while (c < clocks.length && clocks[c] < state) {
+      const index = findIndexSS(structs, clocks[c])
+      const struct = structs[index]
+      const end = struct.id.clock + struct.length
+      /**
+       * The cuts strictly inside this struct
+       * @type {Array<number>}
+       */
+      const inside = []
+      while (c < clocks.length && clocks[c] < end) {
+        const clock = clocks[c++]
+        if (clock > struct.id.clock && (inside.length === 0 || inside[inside.length - 1] !== clock)) {
+          inside.push(clock)
+        }
+      }
+      if (inside.length === 0 || !(struct instanceof Item)) {
+        continue
+      }
+      if (result === null) {
+        result = []
+      }
+      for (let i = copied; i < index; i++) result.push(structs[i])
+      const item = struct
+      /**
+       * @type {Array<Item>}
+       */
+      const pieces = []
+      const content = item.content
+      if (content instanceof ContentAny || content instanceof ContentJSON) {
+        // ContentAny.splice copies the part it keeps: slice every piece from the original array once instead
+        const arr = content.arr
+        /**
+         * @param {Array<any>} part
+         */
+        const createContent = part => content instanceof ContentAny ? new ContentAny(part) : new ContentJSON(part)
+        let pieceEnd = arr.length
+        for (let i = inside.length - 1; i >= 0; i--) {
+          const offset = inside[i] - item.id.clock
+          pieces.push(splitItem(transaction, item, offset, createContent(arr.slice(offset, pieceEnd))))
+          pieceEnd = offset
+        }
+        item.content = createContent(arr.slice(0, pieceEnd))
+      } else {
+        for (let i = inside.length - 1; i >= 0; i--) {
+          pieces.push(splitItem(transaction, item, inside[i] - item.id.clock))
+        }
+      }
+      result.push(item)
+      for (let i = pieces.length - 1; i >= 0; i--) result.push(pieces[i])
+      copied = index + 1
+    }
+    if (result !== null) {
+      for (let i = copied; i < structs.length; i++) result.push(structs[i])
+      store.clients.set(client, result)
+    }
+  })
+}
+
+/**
  * Resume computing structs generated by struct readers.
  *
  * While there is something to do, we integrate structs in this order
@@ -225,6 +372,7 @@ export const readClientsStructRefs = (decoder, doc) => {
  * @function
  */
 const integrateStructs = (transaction, store, clientsStructRefs) => {
+  splitStructsAtReferencedPositions(transaction, store, clientsStructRefs)
   /**
    * @type {Array<Item | GC>}
    */
