@@ -671,3 +671,46 @@ export const testRepeatMergeUpdatesWithGcdEncodings = tc => {
     t.compare(describeUpdate(enc.merge(fullHistory.concat(encodings))), expected)
   }
 }
+
+/**
+ * Applying updates out of order must end in the same state as applying them in causal order.
+ * A stacked struct that follows its missing dependency into a gapped client must keep its own
+ * missing bound, otherwise the pending structs are never retried.
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testPendingStructsFollowGappedDependency = _tc => {
+  /**
+   * @param {number} client
+   */
+  const mk = client => {
+    const ydoc = new Y.Doc()
+    ydoc.clientID = client
+    /** @type {Array<Uint8Array<ArrayBuffer>>} */
+    const updates = []
+    ydoc.on('update', (update, origin) => {
+      if (origin !== 'remote') updates.push(update)
+    })
+    return { ydoc, updates }
+  }
+  const doc3 = mk(3)
+  const doc1 = mk(1)
+  doc3.ydoc.get('p').insert(0, 'c') // 3:0
+  doc1.ydoc.get('p').insert(0, 'c') // 1:0
+  Y.applyUpdate(doc3.ydoc, doc1.updates[0], 'remote')
+  doc3.ydoc.get('p').insert(0, 'c') // 3:1, rightOrigin 1:0
+  Y.applyUpdate(doc1.ydoc, doc3.updates[1], 'remote')
+  doc1.ydoc.get('p').insert(1, 'b') // 1:1, origin 3:1, rightOrigin 1:0
+  doc1.ydoc.get('p').insert(2, 'c') // 1:2, origin 1:0
+  const updates = [doc3.updates[0], doc1.updates[0], doc3.updates[1], doc1.updates[1], doc1.updates[2]]
+  const expected = new Y.Doc()
+  updates.forEach(update => Y.applyUpdate(expected, update))
+  t.compareStrings(expected.get('p').toString(), 'cbccc')
+  const ydoc = new Y.Doc()
+  // deliver 1:1, 3:1, 3:0, 1:0, 1:2
+  for (const i of [3, 2, 0, 1, 4]) {
+    Y.applyUpdate(ydoc, updates[i])
+  }
+  t.assert(ydoc.store.pendingStructs === null)
+  t.compareStrings(ydoc.get('p').toString(), expected.get('p').toString())
+}
