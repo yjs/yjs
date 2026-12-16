@@ -191,6 +191,10 @@ const integrateStructs = (transaction, store, clientsStructRefs) => {
           updateMissingSv(/** @type {number} */ (missing), store.getClock(missing))
           addStackToRestSS()
         } else {
+          // Record a lower bound for the stacked struct's own need before following its
+          // dependency: if that client's refs then hit a gap, only `clock - 1` would be
+          // recorded and the retry would wait for more than the stacked struct needs.
+          updateMissingSv(/** @type {number} */ (missing), store.getClock(missing))
           stackHead = structRefs.refs[structRefs.i++]
           continue
         }
