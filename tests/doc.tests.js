@@ -352,3 +352,37 @@ export const testSyncDocsEvent = async _tc => {
   t.assert(!ydoc.isSynced)
   t.assert(ydoc.whenSynced !== oldWhenSynced)
 }
+
+/**
+ * https://github.com/yjs/yjs/issues/852
+ * @param {t.TestCase} _tc
+ */
+export const testFragmentedDeleteCleanup = _tc => {
+  const doc = new Y.Doc()
+  const text = doc.get()
+  const count = 1200
+  text.insert(0, 'abc'.repeat(count))
+  doc.transact(() => {
+    for (let i = count - 1; i >= 0; i--) text.delete(3 * i + 1, 1)
+  })
+  const peer = new Y.Doc()
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc))
+  const state = Y.encodeStateVector(peer)
+  const structs = doc.store.clients.get(doc.clientID)
+  if (!structs) throw new Error('missing local structs')
+  let shifts = 0
+  structs.splice = new Proxy(structs.splice, {
+    apply (splice, array, args) {
+      if (args[1] > args.length - 2) shifts++
+      return Reflect.apply(splice, array, args)
+    }
+  })
+  doc.transact(() => {
+    for (let i = count - 1; i >= 0; i--) text.delete(2 * i, 1)
+  })
+  t.assert(shifts < count)
+  t.assert(doc.store.clients.get(doc.clientID) === structs)
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc, state))
+  t.compareStrings(peer.get().toString(), 'c'.repeat(count))
+  t.compare(Y.encodeStateAsUpdate(doc), Y.encodeStateAsUpdate(peer))
+}

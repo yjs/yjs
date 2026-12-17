@@ -216,25 +216,25 @@ export const addChangedTypeToTransaction = (transaction, type, parentSub) => {
 }
 
 /**
+ * @param {GC | Item | Skip} left
+ * @param {GC | Item | Skip} right
+ */
+function mergePair (left, right) {
+  if (left.deleted !== right.deleted || left.constructor !== right.constructor || !left.mergeWith(/** @type {any} */ (right))) return false
+  if (right.isItem && /** @type {Item} */ (right).parentSub !== null && /** @type {YNode} */ (/** @type {Item} */ (right).parent)._map.get(/** @type {Item} */ (right).parentSub) === right) {
+    /** @type {YNode} */ (right.parent)._map.set(right.parentSub, /** @type {Item} */ (left))
+  }
+  return true
+}
+
+/**
  * @param {Array<GC | Item | Skip>} structs
  * @param {number} pos
  * @return {number} # of merged structs
  */
 export const tryToMergeWithLefts = (structs, pos) => {
-  let right = structs[pos]
-  let left = structs[pos - 1]
   let i = pos
-  for (; i > 0; right = left, left = structs[--i - 1]) {
-    if (left.deleted === right.deleted && left.constructor === right.constructor) {
-      if (left.mergeWith(/** @type {any} */ (right))) {
-        if (right.isItem && /** @type {Item} */ (right).parentSub !== null && /** @type {YNode} */ (/** @type {Item} */ (right).parent)._map.get(/** @type {Item} */ (right).parentSub) === right) {
-          /** @type {YNode} */ (right.parent)._map.set(right.parentSub, /** @type {Item} */ (left))
-        }
-        continue
-      }
-    }
-    break
-  }
+  while (i > 0 && mergePair(structs[i - 1], structs[i])) i--
   const merged = pos - i
   if (merged) {
     // remove all merged structs from the array
@@ -273,6 +273,56 @@ export const tryGcDeleteSet = (tr, ds, gcFilter) => {
 }
 
 /**
+ * Compact a large fragmented delete set in descending clock order. The gap
+ * replaces repeated shifts of the entire right-hand suffix.
+ * @param {Array<GC|Item>} structs
+ * @param {Array<{clock: number, len: number}>} ranges
+ */
+function mergeFragmentedRanges (structs, ranges) {
+  // The live prefix and suffix are contiguous on either side of the gap.
+  let gapStart = structs.length
+  let gapSize = 0
+  /** @param {number} index */
+  const at = index => structs[index < gapStart ? index : index + gapSize]
+  try {
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      const { clock, len } = ranges[i]
+      const length = structs.length - gapSize
+      const endClock = clock + len - 1
+      let low = 0
+      let high = length - 1
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2)
+        if (at(mid).id.clock <= endClock) low = mid
+        else high = mid - 1
+      }
+      let pos = Math.min(length - 1, low + 1)
+      while (pos > 0 && at(pos).id.clock >= clock) {
+        const end = pos
+        while (pos > 0 && mergePair(at(pos - 1), at(pos))) pos--
+        if (end > pos) {
+          const first = pos + 1
+          if (gapSize !== 0 && first < gapStart) {
+            structs.copyWithin(first + gapSize, first, gapStart)
+          } else if (gapSize !== 0 && first > gapStart) {
+            structs.copyWithin(gapStart, gapStart + gapSize, first + gapSize)
+          }
+          gapStart = first
+          gapSize += end - pos
+        }
+        pos--
+      }
+    }
+  } finally {
+    // Expose the same completed runs as the in-place loop, even on a throw.
+    if (gapSize !== 0) {
+      structs.copyWithin(gapStart, gapStart + gapSize)
+      structs.length -= gapSize
+    }
+  }
+}
+
+/**
  * @param {IdSet} ds
  * @param {StructStore} store
  */
@@ -282,6 +332,10 @@ export const tryMerge = (ds, store) => {
   ds.clients.forEach((_deleteItems, client) => {
     const deleteItems = _deleteItems.getIds()
     const structs = /** @type {Array<GC|Item>} */ (store.clients.get(client))
+    if (deleteItems.length >= 128 && structs.length >= 2048) {
+      mergeFragmentedRanges(structs, deleteItems)
+      return
+    }
     for (let di = deleteItems.length - 1; di >= 0; di--) {
       const deleteItem = deleteItems[di]
       // start with merging the item next to the last deleted item
