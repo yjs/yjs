@@ -502,6 +502,252 @@ const mergeFunctions = [
 ]
 
 /**
+ * Assert the fixture's public wire ranges qualify for the reverse-disjoint path.
+ * @param {typeof mergeFunctions[number]} enc
+ * @param {Array<Uint8Array<ArrayBuffer>>} updates
+ */
+const assertReverseDisjointUpdates = (enc, updates) => {
+  const decoded = updates.map(update => enc.decode(update))
+  t.assert(decoded.length > 1)
+  const client = decoded[0].structs[0].id.client
+  decoded.forEach((update, i) => {
+    t.assert(update.structs.length > 0)
+    t.assert(update.structs.every(s => s.id.client === client && s.length > 0))
+    if (i > 0) {
+      const last = array.last(update.structs)
+      t.assert(last.id.clock + last.length <= decoded[i - 1].structs[0].id.clock)
+    }
+  })
+  return decoded
+}
+
+/**
+ * Deleting a nested node generates real GC blocks while the root insertion stays live.
+ * @param {typeof mergeFunctions[number]} enc
+ * @param {boolean} gc
+ */
+const createMixedMergeHistory = (enc, gc) => {
+  const doc = new Y.Doc({ gc })
+  doc.clientID = 1
+  /** @type {Array<Uint8Array<ArrayBuffer>>} */
+  const updates = []
+  doc.on(enc.v2 ? 'updateV2' : 'update', update => updates.push(update))
+  for (let i = 0; i < 16; i++) {
+    doc.transact(() => {
+      const child = new Y.Node()
+      doc.get().insert(doc.get().length, [child])
+      child.insert(0, 'xx')
+      doc.get().delete(doc.get().length - 1, 1)
+      doc.get().insert(doc.get().length, String.fromCharCode(65 + i))
+    })
+  }
+  return { doc, updates }
+}
+
+/** @param {t.TestCase} _tc */
+export const testMergeUpdatesReverseMixedGcAndDeletes = _tc => {
+  mergeFunctions.forEach(enc => {
+    const { doc, updates } = createMixedMergeHistory(enc, true)
+    const reverse = updates.slice().reverse()
+    assertReverseDisjointUpdates(enc, reverse).forEach(update => {
+      t.assert(update.structs.some(s => s instanceof Y.GC))
+      t.assert(update.structs.some(s => s instanceof Y.Item && s.content instanceof Y.ContentString && !update.ds.has(s.id.client, s.id.clock)))
+      t.assert(update.ds.clients.size > 0)
+    })
+    // Ordered input uses the original merging loop and provides an exact-byte reference.
+    const expected = enc.merge(updates)
+    t.compare(enc.merge(reverse), expected)
+    const evens = updates.filter((_, i) => i % 2 === 0)
+    const odds = updates.filter((_, i) => i % 2 === 1)
+    assertReverseDisjointUpdates(enc, evens.slice().reverse())
+    const gapped = enc.merge(evens.slice().reverse())
+    t.compare(gapped, enc.merge(evens))
+    t.assert(enc.decode(gapped).structs.some(s => s instanceof Y.Skip))
+    const peer = new Y.Doc({ gc: false })
+    enc.apply(peer, gapped)
+    odds.forEach(update => enc.apply(peer, update))
+    t.compare(peer.get().toDelta().toJSON(), doc.get().toDelta().toJSON())
+    t.compare(Y.encodeStateVector(peer), Y.encodeStateVector(doc))
+    t.assert(peer.store.pendingStructs === null)
+    t.assert(peer.store.pendingDs === null)
+    t.compare(enc.merge([gapped, ...odds]), expected)
+    // The entire valid reverse prefix precedes the first overlap: reject without mutation.
+    const duplicate = reverse[0]
+    const last = array.last(enc.decode(duplicate).structs)
+    t.assert(last.id.clock + last.length > enc.decode(array.last(reverse)).structs[0].id.clock)
+    t.compare(enc.merge([...reverse, duplicate]), expected)
+    enc.apply(peer, enc.merge(reverse))
+    t.compare(peer.get().toDelta().toJSON(), doc.get().toDelta().toJSON())
+    // A delete-only update also rejects the path only after all reverse ranges validate.
+    doc.get().delete(0, 1)
+    const deletes = array.last(updates)
+    t.compare(enc.decode(deletes).structs, [])
+    t.assert(enc.decode(deletes).ds.clients.size > 0)
+    const withDeletes = enc.merge([...reverse, deletes])
+    t.compare(withDeletes, enc.merge(updates))
+    enc.apply(peer, withDeletes)
+    t.compare(peer.get().toDelta().toJSON(), doc.get().toDelta().toJSON())
+    t.compare(Y.encodeStateVector(peer), Y.encodeStateVector(doc))
+    t.assert(peer.store.pendingStructs === null)
+    t.assert(peer.store.pendingDs === null)
+    peer.destroy()
+    doc.destroy()
+  })
+}
+
+/** @param {t.TestCase} _tc */
+export const testMergeUpdatesMixedGcOverlapPrecedence = _tc => {
+  mergeFunctions.forEach(enc => {
+    const { doc, updates } = createMixedMergeHistory(enc, false)
+    const content = enc.encode(doc)
+    const gcDoc = new Y.Doc()
+    enc.apply(gcDoc, content)
+    const collected = enc.encode(gcDoc)
+    const chunks = updates.map((update, i) => {
+      const structs = enc.decode(update).structs
+      const first = structs[0]
+      const last = array.last(structs)
+      const selected = insertIds(first.id.client, first.id.clock, last.id.clock + last.length - first.id.clock)
+      selected.deletes = enc.decode(content).ds
+      return enc.intersect(i % 2 === 0 ? content : collected, selected)
+    })
+    const reverse = chunks.slice().reverse()
+    const decoded = assertReverseDisjointUpdates(enc, reverse)
+    t.assert(decoded.some(u => u.structs.some(s => s instanceof Y.GC)))
+    t.assert(decoded.some(u => u.structs.some(s => s instanceof Y.Item && s.content instanceof Y.ContentType)))
+    t.assert(decoded.every(u => u.ds.clients.size > 0))
+    t.compare(enc.merge(reverse), enc.merge(chunks))
+    ;[content, collected].forEach(late => {
+      const input = [...reverse, late]
+      const lateLast = array.last(enc.decode(late).structs)
+      t.assert(lateLast.id.clock + lateLast.length > array.last(decoded).structs[0].id.clock)
+      /** @type {Map<string, string>} */
+      const firstEncodings = new Map()
+      input.forEach(update => {
+        describeStructs(enc.decode(update).structs).forEach(desc => {
+          const id = desc.split(':', 2).join(':')
+          if (!firstEncodings.has(id)) firstEncodings.set(id, desc)
+        })
+      })
+      const merged = enc.merge(input)
+      t.compare(describeStructs(enc.decode(merged).structs), array.from(firstEncodings.values()).sort())
+      t.compare(merged, enc.merge([...chunks, late]))
+      // Inner merge accepts mixed disjoint ranges; the outer merge rejects the overlap.
+      t.compare(merged, enc.merge([enc.merge(reverse), late]))
+      const peer = new Y.Doc({ gc: false })
+      enc.apply(peer, merged)
+      t.compare(peer.get().toDelta().toJSON(), doc.get().toDelta().toJSON())
+      t.compare(Y.encodeStateVector(peer), Y.encodeStateVector(doc))
+      t.assert(peer.store.pendingStructs === null)
+      t.assert(peer.store.pendingDs === null)
+      peer.destroy()
+    })
+    doc.destroy()
+    gcDoc.destroy()
+  })
+}
+
+/**
+ * Disjoint ranges can grow at either end before a gap is filled or a duplicate is encountered.
+ * Check the public V1 and V2 entry points, including the exact encoding of gaps and deletes.
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testMergeUpdatesDisjointRanges = _tc => {
+  mergeFunctions.forEach(enc => {
+    const doc = new Y.Doc({ gc: false })
+    doc.clientID = 1
+    /** @type {Array<Uint8Array<ArrayBuffer>>} */
+    const updates = []
+    doc.on(enc.v2 ? 'updateV2' : 'update', update => updates.push(update))
+    for (let i = 0; i < 128; i++) doc.get().insert(doc.get().length, 'abc')
+    const inserts = updates.slice()
+    t.compare(enc.merge(inserts.slice().reverse()), enc.merge(inserts))
+    const chunks = array.unfold(32, i => enc.merge(inserts.slice(i * 4, (i + 1) * 4)))
+    t.compare(enc.merge(chunks.reverse()), enc.merge(inserts))
+    doc.get().delete(7, 200)
+    const deletes = updates[updates.length - 1]
+    const expected = enc.merge(updates)
+    const alternating = [inserts[64]]
+    for (let i = 1; alternating.length < inserts.length; i++) {
+      if (64 - i >= 0) alternating.push(inserts[64 - i])
+      if (64 + i < inserts.length) alternating.push(inserts[64 + i])
+    }
+    const evens = inserts.filter((_, i) => i % 2 === 0)
+    const odds = inserts.filter((_, i) => i % 2 === 1)
+    const gapped = enc.merge(evens.slice().reverse())
+    t.compare(gapped, enc.merge(evens))
+    t.assert(enc.decode(gapped).structs.some(s => s instanceof Y.Skip))
+    const gappedChunks = array.unfold(16, i => enc.merge(evens.slice(i * 4, (i + 1) * 4)))
+    t.compare(enc.merge(gappedChunks.reverse()), gapped)
+    ;[
+      inserts.slice().reverse().concat(deletes),
+      [deletes].concat(alternating),
+      evens.slice().reverse().concat(odds, deletes),
+      [gapped].concat(odds.slice().reverse(), deletes),
+      alternating.concat(inserts, deletes)
+    ].forEach(input => {
+      const merged = enc.merge(input)
+      t.compare(merged, expected)
+      const peer = new Y.Doc({ gc: false })
+      enc.apply(peer, merged)
+      t.compare(peer.get().toDelta().toJSON(), doc.get().toDelta().toJSON())
+      t.compare(Y.encodeStateVector(peer), Y.encodeStateVector(doc))
+      t.assert(peer.store.pendingStructs === null)
+      // Applying a duplicate and exchanging the resulting state must converge.
+      enc.apply(peer, merged)
+      enc.apply(doc, enc.encode(peer))
+      t.compare(peer.get().toDelta().toJSON(), doc.get().toDelta().toJSON())
+      peer.destroy()
+    })
+    doc.destroy()
+  })
+}
+
+/**
+ * Merging disjoint reverse ranges before an overlap must preserve the first encoding per id.
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testMergeUpdatesOverlapAfterDisjointRanges = _tc => {
+  mergeFunctions.forEach(enc => {
+    const doc = new Y.Doc({ gc: false })
+    doc.clientID = 1
+    doc.get().insert(0, 'abcdefghijkl')
+    doc.get().delete(0, 12)
+    const content = enc.encode(doc)
+    const gcDoc = new Y.Doc()
+    enc.apply(gcDoc, content)
+    const stub = enc.encode(gcDoc)
+    ;[false, true].forEach(stubFirst => {
+      const early = stubFirst ? stub : content
+      const late = stubFirst ? content : stub
+      // Reverse disjoint ranges, an append, and then an overlapping encoding.
+      const input = [7, 5, 1, 10].map(clock => enc.intersect(early, insertIds(1, clock, 1)))
+      input.push(late, early)
+      const firstEncodings = new Map()
+      input.forEach(update => {
+        describeStructs(enc.decode(update).structs).forEach(desc => {
+          const id = desc.split(':', 2).join(':')
+          if (!firstEncodings.has(id)) firstEncodings.set(id, desc)
+        })
+      })
+      const merged = enc.merge(input)
+      t.compare(describeStructs(enc.decode(merged).structs), array.from(firstEncodings.values()).sort())
+      // The inner merge takes the reverse fast path; the outer merge must retain precedence.
+      t.compare(merged, enc.merge([enc.merge(input.slice(0, 3)), ...input.slice(3)]))
+      const peer = new Y.Doc({ gc: false })
+      enc.apply(peer, merged)
+      t.compare(peer.get().toArray(), [])
+      t.assert(peer.store.pendingStructs === null)
+      peer.destroy()
+    })
+    doc.destroy()
+    gcDoc.destroy()
+  })
+}
+
+/**
  * If the updates contain different encodings of the same block (with content, or gc'd), the merged
  * update retains the encoding of the update that comes first.
  *
