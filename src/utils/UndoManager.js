@@ -9,6 +9,7 @@ import {
   followRedone,
   getItemCleanStart,
   isDeleted,
+  cleanupYTextAfterUndo,
   addToDeleteSet,
   YEvent, Transaction, Doc, Item, GC, DeleteSet, AbstractType // eslint-disable-line
 } from '../internals.js'
@@ -108,6 +109,9 @@ const popStackItem = (undoManager, stack, eventType) => {
           performedChange = true
         }
       }
+      // Redo replays the original deletions. Cleaning up again can
+      // remove a marker that a later Redo still needs.
+      if (undoManager.undoing) cleanupYTextAfterUndo(transaction, itemsToDelete)
       undoManager.currStackItem = performedChange ? stackItem : null
     }
     transaction.changed.forEach((subProps, type) => {
