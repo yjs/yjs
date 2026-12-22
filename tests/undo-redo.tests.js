@@ -725,6 +725,33 @@ export const testRedoAfterPeerEditsGap = tc => {
 }
 
 /**
+ * A peer can format the second half of a word before receiving the
+ * deletion. Its formatting still belongs to the restored text.
+ *
+ * @param {t.TestCase} tc
+ */
+export const testUndoAfterConcurrentFormatting = tc => {
+  const { testConnector, text0, text1 } = init(tc, { users: 2 })
+  text0.insert(0, 'x abcd y')
+  text0.format(2, 4, { bold: true })
+  testConnector.syncAll()
+  const history = new Y.UndoManager(text0)
+  text0.delete(2, 4)
+  text1.format(4, 2, { italic: true })
+  testConnector.syncAll()
+  history.undo()
+  testConnector.syncAll()
+  for (const text of [text0, text1]) {
+    t.compare(text.toDelta(), [
+      { insert: 'x ' },
+      { insert: 'ab', attributes: { bold: true } },
+      { insert: 'cd', attributes: { bold: true, italic: true } },
+      { insert: ' y' }
+    ])
+  }
+}
+
+/**
  * Undo text formatting delete should not corrupt peer state.
  *
  * @see https://github.com/yjs/yjs/issues/392

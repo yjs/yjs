@@ -427,6 +427,8 @@ const cleanupContextlessFormattingGap = (transaction, item) => {
   const attrs = new Set()
   // iterate back until a content item is found
   while (item && (item.deleted || !item.countable)) {
+    // A peer may still restore this deleted content with its formatting.
+    if (item.countable) attrs.clear()
     if (!item.deleted && item.content.constructor === ContentFormat) {
       const key = /** @type {ContentFormat} */ (item.content).key
       if (attrs.has(key)) {
