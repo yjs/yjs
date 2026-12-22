@@ -662,6 +662,69 @@ export const testUndoBlockBug = _tc => {
 }
 
 /**
+ * Send Undo on its own so the peer can clean up the empty bold range
+ * before Redo restores the text.
+ *
+ * @see https://github.com/yjs/yjs/issues/872
+ * @param {t.TestCase} tc
+ */
+export const testRedoRestoresPeerFormatting = tc => {
+  const { testConnector, text0, text1 } = init(tc, { users: 2 })
+  const history = new Y.UndoManager(text0)
+  text0.insert(0, 'abc')
+  testConnector.syncAll()
+  text1.format(1, 1, { bold: true })
+  testConnector.syncAll()
+  const formatted = [{ insert: 'a' }, { insert: 'b', attributes: { bold: true } }, { insert: 'c' }]
+  t.compare(text0.toDelta(), formatted)
+  history.undo()
+  testConnector.syncAll()
+  t.compare(text1.toDelta(), [])
+  history.redo()
+  testConnector.syncAll()
+  t.compare(text0.toDelta(), formatted)
+  t.compare(text1.toDelta(), formatted)
+}
+
+/**
+ * If markers stay in the gap, a peer's next insertion can split the
+ * word. Deleting a neighboring letter can also erase the bold.
+ *
+ * @param {t.TestCase} tc
+ */
+export const testRedoAfterPeerEditsGap = tc => {
+  for (const [edit, left, right] of [
+    ['insert', '<a', 'cQ>'],
+    ['delete left', 'a', 'c>'],
+    ['delete right', '<a', 'c']
+  ]) {
+    const { testConnector, text0, text1 } = init(tc, { users: 2 })
+    text1.insert(0, '<>')
+    testConnector.syncAll()
+    const history = new Y.UndoManager(text0)
+    text0.insert(1, 'abc')
+    testConnector.syncAll()
+    text1.format(2, 1, { bold: true })
+    testConnector.syncAll()
+    history.undo()
+    testConnector.syncAll()
+    t.compare(text1.toString(), '<>')
+    if (edit === 'insert') text1.insert(1, 'Q')
+    else text1.delete(edit === 'delete left' ? 0 : 1, 1)
+    testConnector.syncAll()
+    history.redo()
+    testConnector.syncAll()
+    for (const text of [text0, text1]) {
+      t.compare(text.toDelta(), [
+        { insert: left },
+        { insert: 'b', attributes: { bold: true } },
+        { insert: right }
+      ])
+    }
+  }
+}
+
+/**
  * Undo text formatting delete should not corrupt peer state.
  *
  * @see https://github.com/yjs/yjs/issues/392

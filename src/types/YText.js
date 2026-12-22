@@ -440,6 +440,45 @@ const cleanupContextlessFormattingGap = (transaction, item) => {
 }
 
 /**
+ * Undo can empty a range formatted by a peer. Remove redundant markers
+ * in the same transaction so Redo restores them with the text.
+ *
+ * @param {Transaction} transaction
+ * @param {Array<Item>} items
+ */
+export const cleanupYTextAfterUndo = (transaction, items) => {
+  /** @type {Map<YText, Set<Item>>} */
+  const deleted = new Map()
+  for (const item of items) {
+    const text = item.parent
+    if (item.deleted && item.countable && text instanceof YText && text._hasFormatting) {
+      map.setIfUndefined(deleted, text, () => new Set()).add(item)
+    }
+  }
+  // A single Undo can leave several gaps. Read the styles leading up to
+  // each gap once and stop after the last deletion.
+  for (const [text, pending] of deleted) {
+    const attrs = map.create()
+    let item = text._start
+    while (item && pending.size) {
+      const start = item
+      let before = null
+      let affected = false
+      while (item && (item.deleted || !item.countable)) {
+        if (pending.delete(item)) affected = true
+        if (!item.deleted && item.content instanceof ContentFormat) {
+          before = before || map.copy(attrs)
+          updateCurrentAttributes(attrs, item.content)
+        }
+        item = item.right
+      }
+      if (affected && before) cleanupFormattingGap(transaction, start, item, before, attrs)
+      item = item && item.right
+    }
+  }
+}
+
+/**
  * This function is experimental and subject to change / be removed.
  *
  * Ideally, we don't need this function at all. Formatting attributes should be cleaned up
