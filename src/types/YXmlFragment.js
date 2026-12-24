@@ -6,6 +6,7 @@ import {
   YXmlEvent,
   YXmlElement,
   AbstractType,
+  insertIntoPrelimContent,
   typeListMap,
   typeListForEach,
   typeListInsertGenerics,
@@ -321,7 +322,7 @@ export class YXmlFragment extends AbstractType {
       })
     } else {
       // @ts-ignore _prelimContent is defined because this is not yet integrated
-      this._prelimContent.splice(index, 0, ...content)
+      insertIntoPrelimContent(this._prelimContent, index, content)
     }
   }
 
@@ -347,7 +348,7 @@ export class YXmlFragment extends AbstractType {
       if (index === 0 && ref !== null) {
         throw error.create('Reference item not found')
       }
-      pc.splice(index, 0, ...content)
+      insertIntoPrelimContent(pc, index, content)
     }
   }
 

@@ -406,6 +406,28 @@ export class AbstractType {
 }
 
 /**
+ * Insert content into the preliminary content of a type that is not yet part of
+ * a document. Elements are added one by one because passing a large array as
+ * function arguments (`splice(index, 0, ...content)`) throws a RangeError.
+ *
+ * @param {Array<any>} prelimContent
+ * @param {number} index
+ * @param {Array<any>} content
+ *
+ * @private
+ * @function
+ */
+export const insertIntoPrelimContent = (prelimContent, index, content) => {
+  const tail = prelimContent.splice(index)
+  for (const c of content) {
+    prelimContent.push(c)
+  }
+  for (const c of tail) {
+    prelimContent.push(c)
+  }
+}
+
+/**
  * @param {AbstractType<any>} type
  * @param {number} start
  * @param {number} end

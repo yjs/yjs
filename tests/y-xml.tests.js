@@ -221,3 +221,32 @@ export const testElement = _tc => {
   yxmlel.insert(0, [text1, text2])
   t.compareArrays(yxmlel.toArray(), [text1, text2])
 }
+
+/**
+ * @param {t.TestCase} _tc
+ */
+export const testInsertLargeContentIntoPrelim = _tc => {
+  const createNodes = () => Array.from({ length: 200000 }, () => new Y.XmlElement('p'))
+  const first = new Y.XmlElement('first')
+  const last = new Y.XmlElement('last')
+  const inserted = createNodes()
+  const insertedAfter = createNodes()
+  const viaInsert = new Y.XmlElement('div')
+  viaInsert.insert(0, [first, last])
+  viaInsert.insert(1, inserted)
+  const viaInsertAfter = new Y.XmlElement('div')
+  const ref = new Y.XmlElement('ref')
+  viaInsertAfter.insert(0, [ref])
+  viaInsertAfter.insertAfter(ref, insertedAfter)
+  const doc = new Y.Doc()
+  const fragment = doc.getXmlFragment()
+  fragment.insert(0, [viaInsert, viaInsertAfter])
+  const children = viaInsert.toArray()
+  t.assert(children.length === 200002)
+  t.assert(children[0] === first && children[1] === inserted[0])
+  t.assert(children[200000] === inserted[199999] && children[200001] === last)
+  const childrenAfter = viaInsertAfter.toArray()
+  t.assert(childrenAfter.length === 200001)
+  t.assert(childrenAfter[0] === ref && childrenAfter[1] === insertedAfter[0])
+  t.assert(childrenAfter[200000] === insertedAfter[199999])
+}

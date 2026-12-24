@@ -7,6 +7,7 @@ import {
   AbstractType,
   typeListGet,
   typeListToArray,
+  insertIntoPrelimContent,
   typeListForEach,
   typeListCreateIterator,
   typeListInsertGenerics,
@@ -142,7 +143,7 @@ export class YArray extends AbstractType {
         typeListInsertGenerics(transaction, this, index, /** @type {any} */ (content))
       })
     } else {
-      /** @type {Array<any>} */ (this._prelimContent).splice(index, 0, ...content)
+      insertIntoPrelimContent(/** @type {Array<any>} */ (this._prelimContent), index, content)
     }
   }
 
@@ -159,7 +160,8 @@ export class YArray extends AbstractType {
         typeListPushGenerics(transaction, this, /** @type {any} */ (content))
       })
     } else {
-      /** @type {Array<any>} */ (this._prelimContent).push(...content)
+      const prelimContent = /** @type {Array<any>} */ (this._prelimContent)
+      insertIntoPrelimContent(prelimContent, prelimContent.length, content)
     }
   }
 
