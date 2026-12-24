@@ -9,6 +9,26 @@ import * as env from 'lib0/environment'
 const isDevMode = env.getVariable('node_env') === 'development'
 
 /**
+ * @param {t.TestCase} _tc
+ */
+export const testInsertLargeContentIntoPrelim = _tc => {
+  const content = Array.from({ length: 200000 }, (_, i) => i)
+  const pushed = new Y.Array()
+  pushed.push(content)
+  const inserted = new Y.Array()
+  inserted.push([-1, -2])
+  inserted.insert(1, content)
+  const doc = new Y.Doc()
+  const map = doc.getMap()
+  map.set('pushed', pushed)
+  map.set('inserted', inserted)
+  map.set('from', Y.Array.from(content))
+  t.compare(pushed.toArray(), content)
+  t.compare(inserted.toArray(), [-1, ...content, -2])
+  t.compare(/** @type {Y.Array<number>} */ (map.get('from')).toArray(), content)
+}
+
+/**
  * @param {t.TestCase} tc
  */
 export const testBasicUpdate = tc => {
