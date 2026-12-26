@@ -9,7 +9,7 @@ import { Item, followRedone } from '../structs/Item.js'
 import { transact } from './Transaction.js'
 import { createID } from './ID.js'
 import { isParentOf } from './isParentOf.js'
-import { getItemCleanStart } from './transaction-helpers.js'
+import { getItemCleanStart, getItemCleanEnd } from './transaction-helpers.js'
 import { Doc } from './Doc.js'
 import { YNode } from '../ynode.js'
 
@@ -459,17 +459,13 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
     left = item.left
     right = item
     // find next cloned_redo items
+    // The left neighbour is traced from its *last* character, character by character: a redone
+    // copy of `left` may have been split since, and its first piece's end is not the character
+    // that stood left of `item`.
     while (left !== null) {
-      /**
-       * @type {Item|null}
-       */
-      let leftTrace = left
-      // trace redone until parent matches
-      while (leftTrace !== null && /** @type {YNode} */ (leftTrace.parent)._item !== parentItem) {
-        leftTrace = leftTrace.redone === null ? null : getItemCleanStart(transaction, leftTrace.redone)
-      }
-      if (leftTrace !== null && /** @type {YNode} */ (leftTrace.parent)._item === parentItem) {
-        left = leftTrace
+      const traced = traceRedone(store, left.lastId, parentItem)
+      if (traced !== null) {
+        left = getItemCleanEnd(transaction, store, traced)
         break
       }
       left = left.left
@@ -488,6 +484,12 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
         break
       }
       right = right.right
+    }
+    // `left` and `right` are traced independently, through different redone copies, and `right`
+    // may end up left of `left` (crossed origins). Every peer would then integrate the item
+    // differently and the documents diverge. Insert right after `left` instead, as a plain insert.
+    if (left !== null && right !== null && !isRightOf(left, right)) {
+      right = left.right
     }
   } else {
     right = null
@@ -526,6 +528,46 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
   keepItem(redoneItem, true)
   redoneItem.integrate(transaction, 0)
   return redoneItem
+}
+
+/**
+ * Follow `redone` from the character `id`, character by character, until a character whose
+ * parent is `parentItem`'s type.
+ *
+ * @param {import('./StructStore.js').StructStore} store
+ * @param {import('./ID.js').ID} id
+ * @param {Item|null} parentItem
+ * @return {import('./ID.js').ID|null}
+ */
+const traceRedone = (store, id, parentItem) => {
+  for (;;) {
+    const it = store.getItem(id)
+    if (!(it instanceof Item)) return null
+    if (/** @type {YNode} */ (it.parent)._item === parentItem) return id
+    if (it.redone === null) return null
+    id = createID(it.redone.client, it.redone.clock + (id.clock - it.id.clock))
+  }
+}
+
+/**
+ * Whether `right` is right of `left` in their parent. Walks from both at once, so it costs the
+ * distance between them.
+ *
+ * @param {Item} left
+ * @param {Item} right
+ * @return {boolean}
+ */
+const isRightOf = (left, right) => {
+  let a = left.right
+  let b = /** @type {Item|null} */ (right)
+  for (;;) {
+    if (a === right) return true
+    if (b === left) return false
+    if (a === null) return false
+    if (b === null) return true
+    a = a.right
+    b = b.right
+  }
 }
 
 /**
