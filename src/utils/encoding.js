@@ -452,6 +452,44 @@ export const readStateVector = decoder => {
 }
 
 /**
+ * Merge strictly reverse-ordered, disjoint ranges from one client without repeatedly copying
+ * the growing accumulator. Validate the entire sequence before changing any blocks, so overlaps
+ * and other input orders keep the usual first-update precedence and merge behavior.
+ *
+ * @param {Array<BlockSet>} blocksets
+ * @return {boolean}
+ */
+const mergeReverseDisjointBlockSets = blocksets => {
+  const first = blocksets[0]
+  if (first.clients.size !== 1) return false
+  const range = first.clients.values().next().value
+  if (range == null) return false
+  const client = range.refs[0].id.client
+  let startClock = range.refs[0].id.clock
+  for (let i = 1; i < blocksets.length; i++) {
+    const next = blocksets[i].clients.get(client)
+    if (blocksets[i].clients.size !== 1 || next == null) return false
+    const last = array.last(next.refs)
+    if (last.id.clock + last.length > startClock) return false
+    startClock = next.refs[0].id.clock
+  }
+  /** @type {Array<Item | GC | Skip>} */
+  const refs = []
+  for (let i = blocksets.length - 1; i >= 0; i--) {
+    const next = /** @type {NonNullable<typeof range>} */ (blocksets[i].clients.get(client)).refs
+    if (refs.length > 0) {
+      const last = array.last(refs)
+      const endClock = last.id.clock + last.length
+      const gap = next[0].id.clock - endClock
+      if (gap > 0) refs.push(new Skip(new ID(client, endClock), gap))
+    }
+    for (let j = 0; j < next.length; j++) refs.push(next[j])
+  }
+  range.refs = refs
+  return true
+}
+
+/**
  *
  * This function works similarly to `readUpdateV2`.
  *
@@ -470,8 +508,10 @@ export const mergeUpdatesV2 = (updates, YDecoder = UpdateDecoderV2, YEncoder = U
   const blocksets = updateDecoders.map(dec => readBlockSet(dec))
 
   const mergedBlockset = blocksets[0]
-  for (let i = 1; i < blocksets.length; i++) {
-    mergedBlockset.insertInto(blocksets[i])
+  if (!mergeReverseDisjointBlockSets(blocksets)) {
+    for (let i = 1; i < blocksets.length; i++) {
+      mergedBlockset.insertInto(blocksets[i])
+    }
   }
   const updateEncoder = new YEncoder()
   writeBlockSet(updateEncoder, mergedBlockset)
