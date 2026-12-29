@@ -155,6 +155,10 @@ editing for your IDE or custom editor
   time with Tiptap over Yjs, synced through Hocuspocus.
 * [Relay](https://relay.md/) - Real-time collaboration on Obsidian notes with
   Yjs. Notes stay as Markdown files on disk.
+* [Slatebox](https://slatebox.com/) - Open-source team canvas for diagrams,
+  mind maps, boards and presentations. Slates are co-edited in real time over
+  Yjs, synced through a y-websocket relay.
+  *[(source)](https://github.com/Slatebox/slatebox)*
 
 ## Table of Contents
 
