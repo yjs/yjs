@@ -794,6 +794,39 @@ export const testUndoDeleteInMap = (tc) => {
   t.compare(map0.toJSON().attrs, { a: 'a' })
 }
 
+export const testUndoAttributeAfterClearingRedo = () => {
+  for (const key of ['b', 'a']) {
+    const map = new Y.Doc().get()
+    map.setAttr('a', 1)
+    const um = new Y.UndoManager(map, { captureTimeout: 0 })
+    map.deleteAttr('a')
+    map.setAttr('a', 2)
+    um.undo()
+    map.setAttr(key, 3) // Discard the redo stack. Same-key deletions can merge.
+    um.undo()
+    um.undo()
+    t.compare(map.toJSON().attrs, { a: 1 })
+  }
+}
+
+/**
+ * @param {t.TestCase} tc
+ */
+export const testUndoAttributeDeletedByPeer = tc => {
+  const { map0, map1, testConnector } = init(tc, { users: 2 })
+  map0.setAttr('a', 1)
+  const um = new Y.UndoManager(map0, { captureTimeout: 0 })
+  map0.deleteAttr('a')
+  map0.setAttr('a', 2)
+  um.undo()
+  map0.setAttr('a', 3)
+  testConnector.syncAll()
+  map1.deleteAttr('a')
+  testConnector.syncAll()
+  um.undo()
+  t.compare(map0.toJSON(), {})
+}
+
 /**
  * It should expose the StackItem being processed if undoing
  *
