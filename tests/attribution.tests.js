@@ -2543,6 +2543,79 @@ export const testRdtFingerprintMemoOverlayCacheDrift = () => {
 }
 
 /**
+ * Accepting or rejecting a change that sits before (or inside) base formatting must not ship the
+ * neighbouring suggestion. `collectSuggestedChanges` used to add every non-deleted format marker
+ * it walked over to `openedCollectedFormats`, including the base document's own markers: after
+ * passing a base `bold` opener the walk ran on to the base closing marker and collected every
+ * attributed item on the way. The same happened when the accepted insert brought its own format
+ * markers (plain text typed inside base italic): its restore marker kept the walk open until the
+ * base closing marker, picking up the neighbour in between. Base markers are already in the base
+ * document - only formats collected from the suggestion can be open, and a collected format is
+ * closed again once it matches the base value.
+ */
+export const testRdtAcceptBeforeBaseFormatKeepsNeighbourSuggestion = () => {
+  // accepting a suggested delete before base bold must not ship the suggested bold insert after it
+  {
+    const base = new Y.Doc({ gc: false })
+    base.clientID = 0
+    const sugg = new Y.Doc({ isSuggestionDoc: true, gc: false })
+    sugg.clientID = 1
+    const renderer = Y.createDiffRenderer(base, sugg)
+    const bt = base.get('text')
+    bt.applyDelta(delta.create().insert('a').insert('bc', { bold: true }).done())
+    Y.applyUpdate(sugg, Y.encodeStateAsUpdate(base))
+    const st = sugg.get('text')
+    // suggestion 1: delete "a"
+    st.applyDelta(delta.create().delete(1).done(), null, { renderer })
+    // suggestion 2: type a bold "X" between "b" and "c"
+    st.applyDelta(delta.create().retain(2).insert('X', { bold: true }).done(), null, { renderer })
+    renderer.acceptChanges(Y.createID(0, 0))
+    t.assert(bt.toString() === 'bc', `accepting the delete leaves only base content (got ${bt.toString()})`)
+    t.compare(bt.toDelta(), delta.create().insert('bc', { bold: true }).done())
+    t.assert(JSON.stringify(st.toDelta({ renderer }).toJSON()).includes('"insert":"X"'), 'suggestion 2 stays pending')
+  }
+  // rejecting the same suggestion restores "a" but keeps the neighbouring suggestion
+  {
+    const base = new Y.Doc({ gc: false })
+    base.clientID = 0
+    const sugg = new Y.Doc({ isSuggestionDoc: true, gc: false })
+    sugg.clientID = 1
+    const renderer = Y.createDiffRenderer(base, sugg)
+    const bt = base.get('text')
+    bt.applyDelta(delta.create().insert('a').insert('bc', { bold: true }).done())
+    Y.applyUpdate(sugg, Y.encodeStateAsUpdate(base))
+    const st = sugg.get('text')
+    st.applyDelta(delta.create().delete(1).done(), null, { renderer })
+    st.applyDelta(delta.create().retain(2).insert('X', { bold: true }).done(), null, { renderer })
+    renderer.rejectChanges(Y.createID(0, 0))
+    t.assert(bt.toString() === 'abc', `rejecting a suggestion leaves the base doc unchanged (got ${bt.toString()})`)
+    t.assert(st.toString() === 'abXc', `rejecting restores "a" and keeps suggestion 2 (got ${st.toString()})`)
+    t.assert(JSON.stringify(st.toDelta({ renderer }).toJSON()).includes('"insert":"X"'), 'suggestion 2 stays pending')
+  }
+  // an accepted insert that brings its own format markers (plain text typed inside base italic)
+  // must not ship the neighbouring suggestion after it
+  {
+    const base = new Y.Doc({ gc: false })
+    base.clientID = 0
+    const sugg = new Y.Doc({ isSuggestionDoc: true, gc: false })
+    sugg.clientID = 1
+    const renderer = Y.createDiffRenderer(base, sugg)
+    const bt = base.get('text')
+    bt.applyDelta(delta.create().insert('abc', { italic: true }).done())
+    Y.applyUpdate(sugg, Y.encodeStateAsUpdate(base))
+    const st = sugg.get('text')
+    // suggestion 1: type plain "X" between "a" and "b"
+    st.applyDelta(delta.create().retain(1).insert('X').done(), null, { renderer })
+    // suggestion 2: type plain "Y" between "b" and "c"
+    st.applyDelta(delta.create().retain(3).insert('Y').done(), null, { renderer })
+    renderer.acceptChanges(Y.createID(1, 0))
+    t.assert(bt.toString() === 'aXbc', `accepting the insert leaves only base content plus the insert (got ${bt.toString()})`)
+    t.compare(bt.toDelta(), delta.create().insert('a', { italic: true }).insert('X').insert('bc', { italic: true }).done())
+    t.assert(JSON.stringify(st.toDelta({ renderer }).toJSON()).includes('"insert":"Y"'), 'suggestion 2 stays pending')
+  }
+}
+
+/**
  *
  *
  * @param {t.TestCase} _tc

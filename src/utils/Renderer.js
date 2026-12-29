@@ -10,6 +10,7 @@ import { applyUpdate, encodeStateAsUpdate } from './encoding.js'
 import { UpdateEncoderV1 } from './UpdateEncoder.js'
 import { transact } from './Transaction.js'
 import { UndoManager, StackItem } from './UndoManager.js'
+import { equalFormats } from '../ynode.js'
 
 import { $renderer, AttributedContent } from './renderer-helpers.js'
 
@@ -260,6 +261,24 @@ const collectSubtree = (type, inserts, deletes) => {
 }
 
 /**
+ * Base-document format value for `key` at the left end of the collected range: the value of the
+ * closest non-deleted base-document marker for `key` to the left of `item`, or `null`.
+ *
+ * @param {DiffRenderer} renderer
+ * @param {Item?} item
+ * @param {string} key
+ */
+const getBaseFormatValue = (renderer, item, key) => {
+  for (; item != null; item = item.left) {
+    if (!item.deleted && item.content instanceof ContentFormat && item.content.key === key &&
+      renderer.inserts.slice(item.id.client, item.id.clock, item.length).some(s => s.attrs == null)) {
+      return item.content.value
+    }
+  }
+  return null
+}
+
+/**
  * @param {Transaction?} tr - only specify this if you want to fill the content of deleted content
  * @param {DiffRenderer} renderer
  * @param {ID} start
@@ -272,7 +291,20 @@ const collectSuggestedChanges = (tr, renderer, start, end, collectAll) => {
   const deletes = createIdSet()
   const store = renderer._nextDoc.store
   /**
-   * make sure to collect suggestions until all formats are closed
+   * Base-document format value per key at the current walk position.
+   * @type {Map<string, any>}
+   */
+  const baseFormats = new Map()
+  /**
+   * Format value per key after applying the markers collected so far.
+   * @type {Map<string, any>}
+   */
+  const collectedFormats = new Map()
+  /**
+   * Make sure to collect suggestions until all collected formats are closed: keys whose collected
+   * markers leave the format at a different value than the base document has there. Base-document
+   * markers are already in the base document - neither they nor their closing markers need to be
+   * shipped, so they never open a format.
    * @type {Set<string>}
    */
   const openedCollectedFormats = new Set()
@@ -305,6 +337,7 @@ const collectSuggestedChanges = (tr, renderer, start, end, collectAll) => {
       }
     }
   }
+  const walkStartLeft = item == null ? null : item.left
   let foundEndItem = false
   // eslint-disable-next-line
   itemLoop: while (item != null) {
@@ -333,7 +366,20 @@ const collectSuggestedChanges = (tr, renderer, start, end, collectAll) => {
     } else {
       if (item.content instanceof ContentFormat) {
         const { key, value } = item.content
-        if (value == null) {
+        const collected = slice.some(s => s.attrs != null)
+        if (!baseFormats.has(key)) {
+          const baseValue = collected ? getBaseFormatValue(renderer, walkStartLeft, key) : value
+          baseFormats.set(key, baseValue)
+          collectedFormats.set(key, baseValue)
+        }
+        if (collected) {
+          collectedFormats.set(key, value)
+        } else {
+          // a base-document marker is the last marker seen - it supersedes the collected ones
+          baseFormats.set(key, value)
+          collectedFormats.set(key, value)
+        }
+        if (equalFormats(collectedFormats.get(key) ?? null, baseFormats.get(key) ?? null)) {
           openedCollectedFormats.delete(key)
         } else {
           openedCollectedFormats.add(key)
