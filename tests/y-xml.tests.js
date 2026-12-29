@@ -221,3 +221,47 @@ export const testElement = _tc => {
   yxmlel.insert(0, [text1, text2])
   t.compareArrays(yxmlel.toArray(), [text1, text2])
 }
+
+/**
+ * Every deleted element leaves two structs that are merged separately from its neighbors.
+ *
+ * @param {t.TestCase} _tc
+ */
+export const testDeletingManyElementsMergesAllStructs = _tc => {
+  const n = 20000
+  const ydoc = new Y.Doc()
+  const fragment = ydoc.getXmlFragment()
+  ydoc.transact(() => {
+    fragment.insert(0, Array.from({ length: n }, (_, i) => {
+      const paragraph = new Y.XmlElement('p')
+      paragraph.insert(0, [new Y.XmlText('word ' + i)])
+      return paragraph
+    }))
+  })
+  const remote = new Y.Doc()
+  Y.applyUpdate(remote, Y.encodeStateAsUpdate(ydoc))
+  // keep some elements so that there are many separate ranges as well
+  t.measureTime('delete many elements', () => {
+    ydoc.transact(() => {
+      fragment.delete(n / 2, n / 2)
+      for (let i = n / 2 - 2; i >= 0; i -= 2) {
+        fragment.delete(i, 1)
+      }
+    })
+  })
+  t.measureTime('apply the deletion of many elements', () => {
+    Y.applyUpdate(remote, Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(remote)))
+  })
+  t.assert(fragment.length === n / 4)
+  t.compare(remote.getXmlFragment().toString(), fragment.toString())
+  for (const doc of [ydoc, remote]) {
+    const structs = /** @type {Array<Y.Item|Y.GC>} */ (doc.store.clients.get(ydoc.clientID))
+    let clock = 0
+    structs.forEach((struct, i) => {
+      t.assert(struct.id.clock === clock, 'structs are contiguous')
+      clock += struct.length
+      t.assert(i === 0 || !(struct instanceof Y.GC && structs[i - 1] instanceof Y.GC), 'neighboring gc structs are merged')
+    })
+    t.assert(clock === Y.getState(doc.store, ydoc.clientID))
+  }
+}

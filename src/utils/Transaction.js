@@ -164,11 +164,14 @@ export const addChangedTypeToTransaction = (transaction, type, parentSub) => {
 }
 
 /**
+ * Merge the struct at `pos` with as many structs to its left as possible. The merged structs stay in the array: the
+ * caller must remove them.
+ *
  * @param {Array<AbstractStruct>} structs
  * @param {number} pos
- * @return {number} # of merged structs
+ * @return {number} # of merged structs. They are located right before and at `pos`.
  */
-const tryToMergeWithLefts = (structs, pos) => {
+const mergeWithLefts = (structs, pos) => {
   let right = structs[pos]
   let left = structs[pos - 1]
   let i = pos
@@ -183,7 +186,16 @@ const tryToMergeWithLefts = (structs, pos) => {
     }
     break
   }
-  const merged = pos - i
+  return pos - i
+}
+
+/**
+ * @param {Array<AbstractStruct>} structs
+ * @param {number} pos
+ * @return {number} # of merged structs
+ */
+const tryToMergeWithLefts = (structs, pos) => {
+  const merged = mergeWithLefts(structs, pos)
   if (merged) {
     // remove all merged structs from the array
     structs.splice(pos + 1 - merged, merged)
@@ -228,17 +240,37 @@ const tryMergeDeleteSet = (ds, store) => {
   // merge from right to left for better efficiency and so we don't miss any merge targets
   ds.clients.forEach((deleteItems, client) => {
     const structs = /** @type {Array<GC|Item>} */ (store.clients.get(client))
+    /**
+     * Merged structs that must be removed, from right to left. Removing each run with its own splice would shift the
+     * rest of the array every time, which is quadratic when many runs are merged.
+     * @type {Array<{ index: number, len: number }>}
+     */
+    const merged = []
+    // everything to the right of this index has been handled already
+    let maxIndex = structs.length - 1
     for (let di = deleteItems.length - 1; di >= 0; di--) {
       const deleteItem = deleteItems[di]
       // start with merging the item next to the last deleted item
-      const mostRightIndexToCheck = math.min(structs.length - 1, 1 + findIndexSS(structs, deleteItem.clock + deleteItem.len - 1))
-      for (
-        let si = mostRightIndexToCheck, struct = structs[si];
-        si > 0 && struct.id.clock >= deleteItem.clock;
-        struct = structs[si]
-      ) {
-        si -= 1 + tryToMergeWithLefts(structs, si)
+      let si = math.min(maxIndex, 1 + findIndexSS(structs, deleteItem.clock + deleteItem.len - 1))
+      while (si > 0 && structs[si].id.clock >= deleteItem.clock) {
+        const len = mergeWithLefts(structs, si)
+        if (len > 0) {
+          merged.push({ index: si + 1 - len, len })
+        }
+        si -= 1 + len
+        maxIndex = si + 1
       }
+    }
+    if (merged.length > 0) {
+      // remove all merged structs in a single pass
+      let target = merged[merged.length - 1].index
+      for (let i = merged.length - 1; i >= 0; i--) {
+        const end = i > 0 ? merged[i - 1].index : structs.length
+        for (let j = merged[i].index + merged[i].len; j < end; j++) {
+          structs[target++] = structs[j]
+        }
+      }
+      structs.length = target
     }
   })
 }
