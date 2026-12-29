@@ -3,7 +3,7 @@ import * as array from 'lib0/array'
 import * as logging from 'lib0/logging'
 import { ObservableV2 } from 'lib0/observable'
 
-import { mergeIdSets, iterateStructsByIdSet, diffIdSet } from './ids.js'
+import { createIdSet, mergeIdSets, iterateStructsByIdSet, diffIdSet } from './ids.js'
 import { Item, followRedone } from '../structs/Item.js'
 
 import { transact } from './Transaction.js'
@@ -184,6 +184,7 @@ export class UndoManager extends ObservableV2 {
      * @type {Array<StackItem>}
      */
     this.redoStack = []
+    this._undoneAttrs = createIdSet()
     /**
      * Whether the client is currently undoing (calling UndoManager.undo)
      *
@@ -240,6 +241,10 @@ export class UndoManager extends ObservableV2 {
       // make sure that deleted structs are not gc'd
       iterateStructsByIdSet(transaction, transaction.deleteSet, /** @param {Item|GC} item */ item => {
         if (item instanceof Item && this.scope.some(type => type === transaction.doc || isParentOf(/** @type {YNode} */ (type), item))) {
+          // Older undo steps must recognise our attribute deletions even after the redo stack is cleared.
+          if (undoing && this.canUndo() && item.parentSub !== null && item.left !== null) {
+            this._undoneAttrs.add(item.id.client, item.id.clock, item.length)
+          }
           keepItem(item, true)
         }
       })
@@ -295,6 +300,7 @@ export class UndoManager extends ObservableV2 {
         if (clearUndoStack) {
           this.undoStack.forEach(item => clearUndoManagerStackItem(tr, this, item))
           this.undoStack = []
+          this._undoneAttrs.clients.clear()
         }
         if (clearRedoStack) {
           this.redoStack.forEach(item => clearUndoManagerStackItem(tr, this, item))
@@ -339,6 +345,9 @@ export class UndoManager extends ObservableV2 {
     let res
     try {
       res = popStackItem(this, this.undoStack, 'undo')
+      if (!this.canUndo()) {
+        this._undoneAttrs.clients.clear()
+      }
     } finally {
       this.undoing = false
     }
@@ -495,7 +504,11 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
       left = item
       // Iterate right while right is in itemsToDelete
       // If it is intended to delete right while item is redone, we can expect that item should replace right.
-      while (left !== null && left.right !== null && (left.right.redone || itemsToDelete.hasId(left.right.id) || isDeletedByUndoStack(um.undoStack, left.right.id) || isDeletedByUndoStack(um.redoStack, left.right.id))) {
+      while (left !== null && left.right !== null && (
+        left.right.redone || itemsToDelete.hasId(left.right.id) ||
+        isDeletedByUndoStack(um.undoStack, left.right.id) || isDeletedByUndoStack(um.redoStack, left.right.id) ||
+        um._undoneAttrs.covers(left.right.id.client, left.right.id.clock, left.right.length)
+      )) {
         left = left.right
         // follow redone
         while (left.redone) left = getItemCleanStart(transaction, left.redone)
