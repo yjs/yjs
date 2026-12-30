@@ -155,6 +155,8 @@ editing for your IDE or custom editor
   time with Tiptap over Yjs, synced through Hocuspocus.
 * [Relay](https://relay.md/) - Real-time collaboration on Obsidian notes with
   Yjs. Notes stay as Markdown files on disk.
+* [Automatio](https://automatio.ai/) - AI agent for automation, coding and
+  research. In a shared chat, the message box and presence are synced with Yjs.
 
 ## Table of Contents
 
