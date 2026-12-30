@@ -92,6 +92,29 @@ const encDoc = {
 const encoders = [encV1, encV2, encDoc]
 
 /**
+ * @param {t.TestCase} _tc
+ */
+export const testStateVectorFromUpdateWithLeadingSkip = _tc => {
+  for (const enc of [encV1, encV2]) {
+    const sender = new Y.Doc()
+    const receiver = new Y.Doc()
+    /** @type {Array<Uint8Array<ArrayBuffer>>} */
+    const updates = []
+    sender.on(enc.updateEventName, update => { updates.push(update) })
+    sender.get('a').insert(0, 'first')
+    sender.get('b').insert(0, 'second')
+
+    // The second edit can integrate independently, leaving a gap at clock zero.
+    enc.applyUpdate(receiver, updates[1])
+    const sv = enc.encodeStateVectorFromUpdate(enc.encodeStateAsUpdate(receiver))
+    const missing = enc.diffUpdate(enc.encodeStateAsUpdate(sender), sv)
+    enc.applyUpdate(receiver, missing)
+    t.compare(receiver.get('a').toString(), 'first')
+    t.compare(receiver.get('b').toString(), 'second')
+  }
+}
+
+/**
  * @param {Array<Y.Doc>} users
  * @param {Enc} enc
  */
