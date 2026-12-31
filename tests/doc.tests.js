@@ -98,6 +98,50 @@ export const testGetTypeEmptyId = _tc => {
 /**
  * @param {t.TestCase} _tc
  */
+export const testRootKeyLookup = _tc => {
+  const doc = new Y.Doc()
+  const keys = ['', 'one', 'two']
+  doc.transact(() => {
+    for (const key of keys) doc.get(key, 'p').insert(0, key + '!')
+  })
+  // Counting scans catches quadratic encoding without relying on timings.
+  let scans = 0
+  const entries = doc.share.entries.bind(doc.share)
+  doc.share.entries = () => {
+    scans++
+    return entries()
+  }
+  const copy = new Y.Doc()
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc))
+  for (const key of keys) {
+    t.assert(Y.findRootTypeKey(doc.get(key)) === key)
+    t.assert(Y.findRootTypeKey(copy.get(key)) === key)
+    t.assert(copy.get(key).toString() === key + '!')
+  }
+  t.assert(scans === 0, 'encoding named roots should not scan doc.share')
+}
+
+/**
+ * @param {t.TestCase} _tc
+ */
+export const testRootKeyAfterShareChange = _tc => {
+  const doc = new Y.Doc()
+  const root = doc.get('before')
+  doc.share.delete('before')
+  t.fails(() => Y.findRootTypeKey(root))
+  doc.share.set('after', root)
+  t.assert(Y.findRootTypeKey(root) === 'after')
+  // The first entry wins even when a later name is still registered.
+  const other = doc.get('other')
+  doc.share.set('after', other)
+  t.assert(Y.findRootTypeKey(other) === 'after')
+  doc.share.delete('after')
+  t.assert(Y.findRootTypeKey(other) === 'other')
+}
+
+/**
+ * @param {t.TestCase} _tc
+ */
 export const testToJSON = _tc => {
   const doc = new Y.Doc()
   t.compare(doc.toJSON(), {}, 'doc.toJSON yields empty object')
