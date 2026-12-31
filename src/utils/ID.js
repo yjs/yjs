@@ -65,10 +65,37 @@ export const writeID = (encoder, id) => {
 export const readID = decoder =>
   createID(decoding.readVarUint(decoder), decoding.readVarUint(decoder))
 
+const rootKeys = Symbol('rootKeys')
+
 /**
- * The top types are mapped from y.share.get(keyname) => type.
- * `type` does not store any information about the `keyname`.
- * This function finds the correct `keyname` for `type` and throws otherwise.
+ * Index only registered roots, without keeping removed nodes alive.
+ * @extends {Map<string, YNode>}
+ */
+export class RootTypeMap extends Map {
+  /** @param {Iterable<[string, YNode]>} [entries] */
+  constructor (entries) {
+    super()
+    /** @type {WeakMap<YNode, string | undefined>} */
+    this[rootKeys] = new WeakMap()
+    if (entries) {
+      for (const [key, type] of entries) this.set(key, type)
+    }
+  }
+
+  /**
+   * @param {string} key
+   * @param {YNode} type
+   */
+  set (key, type) {
+    // Multiple registrations need the first matching entry in map order.
+    const keys = this[rootKeys]
+    keys.set(type, keys.has(type) ? undefined : key)
+    return super.set(key, type)
+  }
+}
+
+/**
+ * Find the name under which a root is registered in its document.
  *
  * @param {YNode<any>} type
  * @return {string}
@@ -77,8 +104,13 @@ export const readID = decoder =>
  * @function
  */
 export const findRootTypeKey = type => {
-  // @ts-ignore _y must be defined, otherwise unexpected case
-  for (const [key, value] of type.doc.share.entries()) {
+  const share = /** @type {Doc} */ (type.doc).share
+  const name = share instanceof RootTypeMap ? share[rootKeys].get(type) : undefined
+  if (name !== undefined && share.get(name) === type) {
+    return name
+  }
+  // Keep doc.share authoritative if it was changed directly.
+  for (const [key, value] of share.entries()) {
     if (value === type) {
       return key
     }

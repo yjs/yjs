@@ -4,11 +4,11 @@
 
 import { ObservableV2 } from 'lib0/observable'
 import * as random from 'lib0/random'
-import * as map from 'lib0/map'
 import * as array from 'lib0/array'
 import * as promise from 'lib0/promise'
 
 import { StructStore } from './StructStore.js'
+import { RootTypeMap } from './ID.js'
 import { transact, generateNewClientId } from './Transaction.js'
 import { YNode } from '../ynode.js'
 import { $doc } from './schemas.js'
@@ -63,7 +63,7 @@ export class Doc extends ObservableV2 {
     /**
      * @type {Map<string, YNode>}
      */
-    this.share = new Map()
+    this.share = new RootTypeMap()
     this.store = new StructStore()
     /**
      * @type {Transaction | null}
@@ -195,11 +195,13 @@ export class Doc extends ObservableV2 {
    * @return {YNode}
    */
   get (key = '', name = null) {
-    return map.setIfUndefined(this.share, key, () => {
-      const t = new YNode(name)
+    let t = this.share.get(key)
+    if (t === undefined) {
+      t = new YNode(name)
       t._integrate(this, null)
-      return t
-    })
+      this.share.set(key, t)
+    }
+    return t
   }
 
   /**
