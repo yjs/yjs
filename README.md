@@ -155,6 +155,9 @@ editing for your IDE or custom editor
   time with Tiptap over Yjs, synced through Hocuspocus.
 * [Relay](https://relay.md/) - Real-time collaboration on Obsidian notes with
   Yjs. Notes stay as Markdown files on disk.
+* [Wikistead](https://github.com/Wikistead/wikistead) - Self-hosted Markdown wiki.
+  Pages are co-edited in real time with CodeMirror over Yjs, synced through
+  Hocuspocus. Guests can edit from a share link without an account.
 
 ## Table of Contents
 
